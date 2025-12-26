@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+auth_info_baileys/
+*.log
+.DS_Store
+google-credentials.json

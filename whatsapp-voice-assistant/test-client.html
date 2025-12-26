@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Voice Assistant Test Client</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      max-width: 600px;
+      margin: 0 auto;
+      padding: 20px;
+      background: #1a1a2e;
+      color: #eee;
+      min-height: 100vh;
+    }
+    h1 { color: #00d9ff; text-align: center; }
+    .status {
+      padding: 10px 15px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      text-align: center;
+      font-weight: bold;
+    }
+    .connected { background: #0f5132; }
+    .disconnected { background: #842029; }
+    .state-display {
+      background: #16213e;
+      padding: 20px;
+      border-radius: 10px;
+      margin-bottom: 20px;
+      text-align: center;
+    }
+    .state-label { font-size: 14px; color: #888; }
+    .state-value { font-size: 28px; font-weight: bold; color: #00d9ff; }
+    .ptt-button {
+      width: 100%;
+      padding: 30px;
+      font-size: 20px;
+      border: none;
+      border-radius: 15px;
+      cursor: pointer;
+      transition: all 0.2s;
+      margin-bottom: 15px;
+    }
+    .ptt-button.idle {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+    }
+    .ptt-button.recording {
+      background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+      color: white;
+      animation: pulse 1s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.02); }
+    }
+    .commands {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .cmd-btn {
+      padding: 15px;
+      border: none;
+      border-radius: 8px;
+      background: #16213e;
+      color: #eee;
+      cursor: pointer;
+      font-size: 14px;
+      transition: background 0.2s;
+    }
+    .cmd-btn:hover { background: #1f4068; }
+    .cmd-btn.send { background: #0f5132; }
+    .cmd-btn.cancel { background: #842029; }
+    .log {
+      background: #0f0f23;
+      border-radius: 10px;
+      padding: 15px;
+      height: 200px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 12px;
+    }
+    .log-entry { margin-bottom: 5px; }
+    .log-entry.info { color: #00d9ff; }
+    .log-entry.error { color: #f5576c; }
+    .log-entry.audio { color: #a8ff78; }
+    .message-display {
+      background: #16213e;
+      padding: 15px;
+      border-radius: 10px;
+      margin-bottom: 20px;
+    }
+    .message-display h3 { margin: 0 0 10px; color: #888; font-size: 14px; }
+    .message-text { font-size: 16px; }
+  </style>
+</head>
+<body>
+  <h1>🎙️ Voice Assistant</h1>
+  
+  <div id="status" class="status disconnected">Disconnected</div>
+  
+  <div class="state-display">
+    <div class="state-label">Current State</div>
+    <div id="state" class="state-value">-</div>
+  </div>
+  
+  <div id="messageDisplay" class="message-display" style="display: none;">
+    <h3>Last Message</h3>
+    <div id="messageText" class="message-text"></div>
+  </div>
+  
+  <button id="pttButton" class="ptt-button idle" disabled>
+    🎤 TEKAN & TAHAN UNTUK BICARA
+  </button>
+  
+  <div class="commands">
+    <button class="cmd-btn send" onclick="sendCommand('kirim')">✅ Kirim</button>
+    <button class="cmd-btn" onclick="sendCommand('ulang')">🔄 Ulang</button>
+    <button class="cmd-btn cancel" onclick="sendCommand('batal')">❌ Batal</button>
+    <button class="cmd-btn" onclick="sendCommand('skip')">⏭️ Skip</button>
+    <button class="cmd-btn" onclick="sendCommand('bot, balas')">💬 Balas</button>
+    <button class="cmd-btn" onclick="sendCommand('next')">➡️ Next</button>
+  </div>
+  
+  <div class="log" id="log"></div>
+  
+  <script>
+    const WS_URL = 'ws://localhost:8080';
+    let ws = null;
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let isRecording = false;
+    
+    const statusEl = document.getElementById('status');
+    const stateEl = document.getElementById('state');
+    const pttButton = document.getElementById('pttButton');
+    const logEl = document.getElementById('log');
+    const messageDisplay = document.getElementById('messageDisplay');
+    const messageText = document.getElementById('messageText');
+    
+    function log(msg, type = 'info') {
+      const entry = document.createElement('div');
+      entry.className = `log-entry ${type}`;
+      entry.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+      logEl.appendChild(entry);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    
+    function connect() {
+      ws = new WebSocket(WS_URL);
+      
+      ws.onopen = () => {
+        statusEl.textContent = 'Connected';
+        statusEl.className = 'status connected';
+        pttButton.disabled = false;
+        log('Connected to server');
+      };
+      
+      ws.onclose = () => {
+        statusEl.textContent = 'Disconnected - Reconnecting...';
+        statusEl.className = 'status disconnected';
+        pttButton.disabled = true;
+        log('Disconnected', 'error');
+        setTimeout(connect, 3000);
+      };
+      
+      ws.onerror = (err) => {
+        log('WebSocket error', 'error');
+      };
+      
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        handleServerMessage(data);
+      };
+    }
+    
+    function handleServerMessage(data) {
+      switch (data.type) {
+        case 'STATE_CHANGE':
+          stateEl.textContent = data.state;
+          log(`State: ${data.state}`);
+          break;
+        case 'TTS_AUDIO':
+          log('Playing audio...', 'audio');
+          playAudio(data.audio);
+          break;
+        case 'CONFIRMATION':
+          messageDisplay.style.display = 'block';
+          messageText.textContent = `"${data.text}"`;
+          log(`Confirm: ${data.text}`);
+          break;
+        case 'MESSAGE_INFO':
+          messageDisplay.style.display = 'block';
+          messageText.textContent = `From ${data.message.pushName}: "${data.message.text}"`;
+          break;
+        case 'STATUS':
+          log(data.text);
+          break;
+        case 'ERROR':
+          log(data.error, 'error');
+          break;
+      }
+    }
+    
+    function playAudio(base64) {
+      const audio = new Audio('data:audio/mp3;base64,' + base64);
+      audio.play().catch(e => log('Audio play failed: ' + e, 'error'));
+    }
+    
+    async function startRecording() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+        audioChunks = [];
+        
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data.size > 0) {
+            audioChunks.push(e.data);
+          }
+        };
+        
+        mediaRecorder.onstop = async () => {
+          const blob = new Blob(audioChunks, { type: 'audio/webm' });
+          const buffer = await blob.arrayBuffer();
+          const base64 = btoa(String.fromCharCode(...new Uint8Array(buffer)));
+          
+          ws.send(JSON.stringify({
+            type: 'AUDIO_CHUNK',
+            data: base64
+          }));
+          
+          ws.send(JSON.stringify({ type: 'PTT_END' }));
+          stream.getTracks().forEach(t => t.stop());
+        };
+        
+        mediaRecorder.start();
+        ws.send(JSON.stringify({ type: 'PTT_START' }));
+        isRecording = true;
+        pttButton.className = 'ptt-button recording';
+        pttButton.textContent = '🔴 RECORDING...';
+        log('Recording started', 'audio');
+      } catch (err) {
+        log('Microphone access denied: ' + err, 'error');
+      }
+    }
+    
+    function stopRecording() {
+      if (mediaRecorder && isRecording) {
+        mediaRecorder.stop();
+        isRecording = false;
+        pttButton.className = 'ptt-button idle';
+        pttButton.textContent = '🎤 TEKAN & TAHAN UNTUK BICARA';
+        log('Recording stopped', 'audio');
+      }
+    }
+    
+    function sendCommand(cmd) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'COMMAND', command: cmd }));
+        log(`Command sent: ${cmd}`);
+      }
+    }
+    
+    pttButton.addEventListener('mousedown', startRecording);
+    pttButton.addEventListener('mouseup', stopRecording);
+    pttButton.addEventListener('mouseleave', stopRecording);
+    pttButton.addEventListener('touchstart', (e) => { e.preventDefault(); startRecording(); });
+    pttButton.addEventListener('touchend', stopRecording);
+    
+    connect();
+  </script>
+</body>
+</html>
